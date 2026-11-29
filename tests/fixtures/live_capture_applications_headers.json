@@ -1,0 +1,33 @@
+{
+  "source": "Google Sheets get_values (connector), spreadsheetId 1VXq0UK_OpVegwAUrp8JWI1iSc7R43FPC3sgxop89HYM, range Applications!A1:Z1",
+  "captured_at": "2026-11-29 19:20 Asia/Kolkata",
+  "captured_by": "Claude, read-only",
+  "column_count_returned": 25,
+  "headers": [
+    "Date",
+    "Company",
+    "Job Title",
+    "Location",
+    "Work Type",
+    "Job Link",
+    "Status",
+    "Reason / Notes",
+    "Outcome",
+    "Outcome Date",
+    "Outcome Source",
+    "Last Checked",
+    "Employer-stated reason",
+    "Screen Stage",
+    "Interview Status",
+    "Submission Evidence (Gmail, checked 24 Nov)",
+    "Source",
+    "Current Stage",
+    "Follow-Up Date",
+    "Resume Version",
+    "Referral Status",
+    "LinkedIn Action",
+    "Interview Score",
+    "Match %",
+    "Industry"
+  ]
+}

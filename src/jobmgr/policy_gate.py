@@ -1,26 +1,30 @@
 """Code-enforced policy gate. Deny by default; every decision carries a reason.
 
-The gate enforces, in order:
+Order of checks:
   1. forbidden and allowed action lists
-  2. transactional ledger: no side-effect action runs unless ledger.transactional is true
+  2. side effects: transactional ledger enabled in policy AND a healthy ledger attestation
+     from the live connection AND a schema check that matches the contract, captured recently
   3. usage counts present (fail closed)
   4. outreach switch and auto-send flags
-  5. caps and pending ceiling (fail closed when unset)
-  6. for applications: a scoped, dated owner consent record, verified answers,
-     JD coverage threshold and score band, and the daily application cap
+  5. caps (fail closed when unset)
+  6. applications: a trusted consent source is deployed, and the consent is a VerifiedConsent
+     issued by the store for this application, scope and date; verified answers; JD coverage;
+     priority-3 band; daily cap
 
-The gate does not decide scores or quality outcomes. score_band() and quality_outcome()
-only map numbers to the policy's declared bands.
+Limits: facts are supplied by the caller. The gate can refuse malformed or stale facts, but
+it cannot prove the caller ran the real health check. The agent layer must call
+TransactionalLedger.health_check() and schema_check.compare() itself on every run.
 """
 from dataclasses import dataclass
 import json
 from pathlib import Path
 from typing import Optional
 
+from .consent import VerifiedConsent, _ISSUER
 from .contracts import ActionContext
+from .schema_check import SchemaReport, attestation_ok
 
 REQUIRED_USAGE_KEYS = {"invitations", "pending_invitations", "messages", "applications"}
-CONSENT_KEYS = ("application_id", "granted_by", "granted_at", "expires_at", "scope")
 
 
 @dataclass(frozen=True)
@@ -31,7 +35,7 @@ class Decision:
 
 def load_policy(path: Path) -> dict:
     policy = json.loads(Path(path).read_text(encoding="utf-8"))
-    for key in ("policy_version", "ledger", "side_effect_actions", "outreach", "caps",
+    for key in ("policy_version", "authorization", "ledger", "side_effect_actions", "outreach", "caps",
                 "applications", "evidence_kinds", "scoring", "quality_gates",
                 "allowed_actions", "forbidden_actions"):
         if key not in policy:
@@ -40,7 +44,6 @@ def load_policy(path: Path) -> dict:
 
 
 def score_band(score: Optional[float], policy: dict) -> Optional[dict]:
-    """Return the policy band containing the score, or None if the score is missing or out of range."""
     if score is None or not (0 <= score <= 100):
         return None
     for band in policy["scoring"]["interview_score_bands"]:
@@ -50,7 +53,6 @@ def score_band(score: Optional[float], policy: dict) -> Optional[dict]:
 
 
 def quality_outcome(score: Optional[float], critical_failures: list, policy: dict) -> str:
-    """Map a quality score to PASS, PASS_WITH_WARNINGS, RETRY or BLOCKED. Critical failures always block."""
     if critical_failures and policy["quality_gates"]["critical_failures_always_block"]:
         return "BLOCKED"
     if score is None or not (0 <= score <= 100):
@@ -73,36 +75,47 @@ def _cap_check(name: str, cap, used: int) -> Optional[Decision]:
     return None
 
 
-def consent_error(consent: Optional[dict], target_key: str, today: Optional[str], policy: dict) -> Optional[str]:
-    """Return why a consent record is not valid for this application, or None if it is valid.
-
-    Dates are ISO YYYY-MM-DD strings. The caller supplies today's date so the check is deterministic.
-    """
-    apps = policy["applications"]
-    if not consent:
-        return "no consent record for this application"
-    missing = [k for k in CONSENT_KEYS if not consent.get(k)]
-    if missing:
-        return f"consent record incomplete: {missing}"
-    if consent["granted_by"] not in apps["consent_grantors"]:
-        return f"consent granted by '{consent['granted_by']}', who is not an approved grantor"
-    if consent["scope"] != apps["consent_scope"]:
-        return f"consent scope '{consent['scope']}' does not cover '{apps['consent_scope']}'"
-    if consent["application_id"] != target_key:
-        return "consent covers a different application"
-    if not today:
-        return "today's date not supplied; cannot check consent expiry (fail closed)"
-    if not (consent["granted_at"] <= today <= consent["expires_at"]):
-        return f"consent not in effect on {today} (valid {consent['granted_at']} to {consent['expires_at']})"
+def side_effect_error(policy: dict, facts: dict) -> Optional[str]:
+    if not policy["ledger"]["transactional"]:
+        return "no transactional ledger enabled in policy (ledger.transactional is false)"
+    attest = facts.get("ledger_attestation") or {}
+    if attest.get("healthy") is not True:
+        return "no healthy ledger attestation from a live transactional connection"
+    report = facts.get("schema_check")
+    if not isinstance(report, SchemaReport):
+        return "no schema check supplied (fail closed)"
+    err = attestation_ok(report, facts.get("now"))
+    if err:
+        return err
     return None
 
 
-SIDE_EFFECT_NOTE = "transactional ledger required before side effects (ledger.transactional is false)"
+def consent_error(consent, target_key: str, today: Optional[str], policy: dict) -> Optional[str]:
+    """Return why consent does not allow this application, or None if it does."""
+    apps = policy["applications"]
+    if apps["consent_source"] != "verified_store":
+        return "no trusted consent source deployed (applications.consent_source is 'none')"
+    if consent is None:
+        return "no consent record for this application"
+    if not isinstance(consent, VerifiedConsent) or consent._issued_by is not _ISSUER:
+        return "consent is not a VerifiedConsent issued by the consent store (dicts are refused)"
+    if consent.grantor not in apps["consent_grantors"]:
+        return f"consent granted by '{consent.grantor}', who is not an approved grantor"
+    if consent.scope != apps["consent_scope"]:
+        return f"consent scope '{consent.scope}' does not cover '{apps['consent_scope']}'"
+    if consent.application_id != target_key:
+        return "consent covers a different application"
+    if not today:
+        return "today's date not supplied; cannot check consent expiry (fail closed)"
+    if not (consent.granted_at <= today <= consent.expires_at):
+        return f"consent not in effect on {today} (valid {consent.granted_at} to {consent.expires_at})"
+    return None
 
 
 def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] = None) -> Decision:
     """usage: today's counts {"invitations", "pending_invitations", "messages", "applications"}.
-    facts: {"consent": {...}, "today": "YYYY-MM-DD", "required_answers_verified", "jd_coverage_pct", "interview_score"}.
+    facts: {"ledger_attestation", "schema_check", "now", "today", "consent", "required_answers_verified",
+            "jd_coverage_pct", "interview_score"}.
     """
     facts = facts or {}
     version = policy["policy_version"]
@@ -112,8 +125,10 @@ def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] 
     if ctx.action_type not in policy["allowed_actions"]:
         return Decision(False, f"{ctx.action_type} is not in the allowed list (fail closed)")
 
-    if ctx.action_type in policy["side_effect_actions"] and not policy["ledger"]["transactional"]:
-        return Decision(False, SIDE_EFFECT_NOTE)
+    if ctx.action_type in policy["side_effect_actions"]:
+        err = side_effect_error(policy, facts)
+        if err:
+            return Decision(False, err)
 
     if usage is None or not REQUIRED_USAGE_KEYS <= set(usage):
         return Decision(False, "usage counts missing or incomplete; refusing capped action (fail closed)")
@@ -163,7 +178,6 @@ def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] 
 
 
 def decide_mark_applied(portal_confirmed: bool, policy: dict) -> Decision:
-    """Applied status needs portal confirmation. Manual submissions are logged with the manual status and stay pending."""
     if policy["applications"]["applied_requires_portal_confirmation"] and not portal_confirmed:
         return Decision(False, "no portal confirmation; log as pending, not Applied")
     return Decision(True, "portal confirmation present")

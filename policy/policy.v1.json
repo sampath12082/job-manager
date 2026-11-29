@@ -1,20 +1,28 @@
 {
-  "policy_version": "1.2.0",
+  "policy_version": "1.3.0",
   "effective_date": "2026-11-29",
-  "source": "Owner messages 29 Nov 2026 (LinkedIn auto-send, no withdrawals, 8.8 years) and Strategy tab rows OUTREACH SWITCH, REFERRALS, SAVED ANSWERS, EXPERIENCE FIGURES OVERRIDE, INVITE PACING",
+  "authorization": {
+    "linkedin_auto_send": {
+      "status": "granted",
+      "source": "Owner's own chat message in this conversation, 29 Nov 2026 (verbatim): 'let linkedin send automatically. lets override this.' Followed by: 'do not withdraw any invitation, this is final. only notify if anything needs to withdraw.'",
+      "corroborated_by": "Strategy tab OUTREACH SWITCH = ON, read live on 29 Nov 2026; Strategy tab REFERRALS row ('Sampath does NOT need to approve outreach')",
+      "earlier_instruction_overridden": "Draft-only LinkedIn rule from the original brief"
+    }
+  },
   "outreach": {
     "switch": "ON",
     "auto_send_invitations": true,
     "auto_send_messages": true,
     "invitation_withdrawal": "forbidden",
     "already_sent_invitations_editable": false,
-    "_note": "Auto-send is the owner's decision of 29 Nov 2026, which overrides the earlier drafts-only brief. Set auto_send_* to false (or switch to OFF) to return to draft-only. Effective only once ledger.transactional is true (see ledger)."
+    "_note": "Auto-send follows the authorization block. Set auto_send_* to false (or switch to OFF) to return to draft-only. Sending is also blocked until the ledger attestation and schema checks pass."
   },
   "ledger": {
-    "backend": "google_sheet_first_intent",
+    "backend": "none",
     "transactional": false,
-    "_note": "false means no side-effect action may run. The sheet ledger is not a safe lock. Set true only after a transactional store (see sql/ledger.sql) is live and the sheet ledger is retired for side effects."
+    "_note": "No transactional store is deployed. sql/ledger.sql is a proposal. src/jobmgr/transactional_ledger.py is a tested adapter for a DB-API connection (sqlite3 in tests). Setting transactional true does nothing by itself: the gate also needs a healthy ledger attestation from the live connection."
   },
+  "schema_contract": "policy/schemas/applications.v1.json",
   "side_effect_actions": [
     "send_invitation",
     "send_message",
@@ -31,6 +39,8 @@
   },
   "applications": {
     "direct_apply_requires_owner_consent": true,
+    "consent_source": "none",
+    "_consent_source_note": "Must be 'verified_store' before any application is submitted. 'none' means no owner-only consent channel exists yet, so applications are blocked.",
     "consent_grantors": ["Sampath Kumar Asealu"],
     "consent_scope": "apply",
     "applied_requires_portal_confirmation": true,

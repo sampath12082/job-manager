@@ -1,42 +1,45 @@
-"""Checks the validator against the Applications headers captured from the live sheet
-(Job_Tracker, Applications!A1:Y1, read on 29 Nov 2026). The fixture is that capture.
-If the live sheet changes, re-capture the fixture and this test will show the drift."""
-import json
+"""Validator and row checks against the live capture and the contract.
+
+The live capture (tests/fixtures/live_capture_applications_headers.json) records the source,
+range and time of the read. Re-capture it before relying on it; the schema check flags
+anything that is stale.
+"""
 import unittest
-from pathlib import Path
 
 from jobmgr.schema import assert_headers_match, validate_row
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "applications_headers.json"
-LIVE_HEADERS = json.loads(FIXTURE.read_text(encoding="utf-8"))
-REQUIRED_FOR_NEW_APPLICATION = ("Date", "Company", "Job Title", "Job Link", "Status")
+from helpers import expected_headers, live_capture
+
+REQUIRED = ("Date", "Company", "Job Title", "Job Link", "Status")
 
 
 class LiveHeaderTests(unittest.TestCase):
-    def test_fixture_has_25_columns_a_to_y(self):
-        self.assertEqual(len(LIVE_HEADERS), 25)
-        self.assertEqual(LIVE_HEADERS[0], "Date")
-        self.assertEqual(LIVE_HEADERS[-1], "Industry")
+    def setUp(self):
+        self.live = live_capture()["headers"]
+        self.expected = expected_headers()
 
-    def test_drift_detected(self):
+    def test_capture_has_25_columns_in_contract_order(self):
+        self.assertEqual(len(self.live), 25)
+        assert_headers_match(self.live, self.expected)
+
+    def test_drift_raises(self):
         with self.assertRaises(ValueError):
-            assert_headers_match(LIVE_HEADERS[:-1], LIVE_HEADERS)
+            assert_headers_match(self.live[:-1], self.expected)
 
-    def test_new_application_row_validates_against_live_headers(self):
-        row = {h: "" for h in LIVE_HEADERS}
+    def test_new_application_row_validates(self):
+        row = {h: "" for h in self.live}
         row.update({"Date": "2026-11-29 15:00", "Company": "Example Co", "Job Title": "Senior Engineering Manager",
                     "Job Link": "https://example.com/job/1", "Status": "Skipped"})
-        self.assertEqual(validate_row(row, LIVE_HEADERS, required=REQUIRED_FOR_NEW_APPLICATION), [])
+        self.assertEqual(validate_row(row, self.live, required=REQUIRED), [])
 
-    def test_row_with_unknown_column_is_rejected(self):
-        row = {h: "" for h in LIVE_HEADERS}
+    def test_row_with_unknown_column_rejected(self):
+        row = {h: "" for h in self.live}
         row["Old Column"] = "x"
-        self.assertTrue(validate_row(row, LIVE_HEADERS))
+        self.assertTrue(validate_row(row, self.live))
 
-    def test_missing_required_value_is_rejected(self):
-        row = {h: "" for h in LIVE_HEADERS}
-        errs = validate_row(row, LIVE_HEADERS, required=REQUIRED_FOR_NEW_APPLICATION)
-        self.assertTrue(any("Company" in e for e in errs))
+    def test_missing_required_value_rejected(self):
+        row = {h: "" for h in self.live}
+        self.assertTrue(any("Company" in e for e in validate_row(row, self.live, required=REQUIRED)))
 
 
 if __name__ == "__main__":
