@@ -1,5 +1,5 @@
 {
-  "policy_version": "1.4.0",
+  "policy_version": "1.5.0",
   "effective_date": "2026-11-29",
   "authorization": {
     "linkedin_auto_send": {
@@ -136,5 +136,21 @@
     "enter_password",
     "solve_captcha",
     "enter_otp"
-  ]
+  ],
+  "attestation": {
+    "trusted_key_sha256": null,
+    "_note": "Pinned SHA-256 of the raw Ed25519 public key at /etc/jobmgr/attestation_public_key.pem. null means no key is pinned and the gate fails closed. Owner must set this when the signing key is deployed."
+  },
+  "claims_hold": {
+    "people_management_years": {
+      "status": "held",
+      "figure_withheld": "8.8 years and 8 years both withheld from agent output until resolved",
+      "reason": "Claims tab has no approved row for this claim. CAREER_SOURCE_OF_TRUTH owner-decisions section (29 Nov 2026) says 8.8 years; its screening-answers section still says 8 years. The source conflict is not corrected.",
+      "release_when": "The source document is corrected and the Claims tab has an approved row with the verified value.",
+      "applies_to": "prompts, profiles, applications, outreach",
+      "enforcement": "policy_gate checks claim_text for every side-effect action (claims.check_output). Not enforced on prompts or on text the gate never sees.",
+      "release": null,
+      "_release_note": "A hold is released only by a release record signed with the trusted attestation key (component claim_release, claim, approved_value, policy_version, source_doc_corrected, claims_tab_row_status, approved_by, approved_on). Editing status in this file does not release it."
+    }
+  }
 }

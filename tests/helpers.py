@@ -36,3 +36,20 @@ def sqlite_connector(tmpdir):
 
 def temp_dir():
     return tempfile.TemporaryDirectory()
+
+
+REQUIRED_TEST_POLICY_KEYS = ("policy_version", "authorization", "ledger", "side_effect_actions", "outreach", "caps",
+                             "applications", "evidence_kinds", "scoring", "quality_gates",
+                             "allowed_actions", "forbidden_actions")
+
+
+def load_policy_file_for_tests(path):
+    """TEST ONLY. Reads an arbitrary policy file with no location, pin or schema checks.
+
+    Production code must never call this. Decisions use jobmgr.policy_source.load_protected_policy().
+    """
+    policy = json.loads(Path(path).read_text(encoding="utf-8"))
+    for key in REQUIRED_TEST_POLICY_KEYS:
+        if key not in policy:
+            raise ValueError(f"policy missing key: {key}")
+    return policy
