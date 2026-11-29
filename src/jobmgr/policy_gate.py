@@ -2,8 +2,8 @@
 
 Order of checks:
   1. forbidden and allowed action lists
-  2. side effects: transactional ledger enabled in policy AND a healthy ledger attestation
-     from the live connection AND a schema check that matches the contract, captured recently
+  2. side effects: transactional ledger enabled in policy AND a signed, run-bound, fresh ledger
+     attestation that reports healthy AND a signed, run-bound, fresh schema attestation that matches the contract
   3. usage counts present (fail closed)
   4. outreach switch and auto-send flags
   5. caps (fail closed when unset)
@@ -22,6 +22,7 @@ from typing import Optional
 
 from .consent import VerifiedConsent, _ISSUER
 from .contracts import ActionContext
+from .attestation import verify as verify_attestation
 from .schema_check import SchemaReport, attestation_ok
 
 REQUIRED_USAGE_KEYS = {"invitations", "pending_invitations", "messages", "applications"}
@@ -76,15 +77,30 @@ def _cap_check(name: str, cap, used: int) -> Optional[Decision]:
 
 
 def side_effect_error(policy: dict, facts: dict) -> Optional[str]:
+    """Side effects need: transactional ledger enabled in policy, and signed ledger and schema
+    attestations that verify against the attestation public key, are bound to this run_id and
+    policy_version, and are fresh. A signed schema attestation must report a match."""
     if not policy["ledger"]["transactional"]:
         return "no transactional ledger enabled in policy (ledger.transactional is false)"
-    attest = facts.get("ledger_attestation") or {}
-    if attest.get("healthy") is not True:
-        return "no healthy ledger attestation from a live transactional connection"
-    report = facts.get("schema_check")
-    if not isinstance(report, SchemaReport):
-        return "no schema check supplied (fail closed)"
-    err = attestation_ok(report, facts.get("now"))
+    key = facts.get("attestation_public_key")
+    run_id = facts.get("run_id")
+    now = facts.get("now")
+    if key is None or not run_id:
+        return "no attestation public key or run_id supplied (fail closed)"
+    version = policy["policy_version"]
+    ok, reason, body = verify_attestation(key, facts.get("ledger_attestation"), "ledger",
+                                          run_id, version, now)
+    if not ok:
+        return "ledger attestation: " + reason
+    if body.get("healthy") is not True:
+        return "ledger attestation reports unhealthy (not a healthy live transactional connection)"
+    ok, reason, sbody = verify_attestation(key, facts.get("schema_attestation"), "schema",
+                                           run_id, version, now)
+    if not ok:
+        return "schema attestation: " + reason
+    report = SchemaReport(sbody.get("status"), list(sbody.get("diagnostics") or []),
+                          sbody.get("captured_at"), sbody.get("source"))
+    err = attestation_ok(report, now)
     if err:
         return err
     return None

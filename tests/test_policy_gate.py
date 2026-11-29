@@ -1,6 +1,10 @@
 import copy
 import unittest
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from jobmgr import attestation as attest
+
 from jobmgr.consent import ConsentStore, VerifiedConsent
 from jobmgr.contracts import ActionContext
 from jobmgr.policy_gate import decide, decide_mark_applied, load_policy, quality_outcome, score_band
@@ -25,13 +29,35 @@ def live_policy():
     p = load_policy(POLICY_PATH)
     p["ledger"]["transactional"] = True
     p["applications"]["consent_source"] = "verified_store"
+    # Test-only: exercise the rules behind the auto-send switch. Shipped policy keeps these false.
+    p["outreach"]["auto_send_invitations"] = True
+    p["outreach"]["auto_send_messages"] = True
     p["caps"].update(daily_invitations=20, pending_invitation_ceiling=200,
                      daily_messages=10, daily_applications=10)
     return p
 
 
-def side_effect_facts(now=NOW, healthy=True, schema=None):
-    return {"ledger_attestation": {"healthy": healthy}, "schema_check": schema or live_schema_report(), "now": now}
+_KEY = Ed25519PrivateKey.generate()
+RUN_ID = "RUN-2026-11-29-1930"
+
+
+def _schema_body(report):
+    return {"status": report.status, "diagnostics": report.diagnostics,
+            "captured_at": report.captured_at, "source": report.source}
+
+
+def side_effect_facts(now=NOW, healthy=True, schema=None, run_id=RUN_ID, key=None, sign_key=None):
+    report = schema or live_schema_report()
+    signer = sign_key or _KEY
+    issued = now
+    return {
+        "attestation_public_key": key or _KEY.public_key(),
+        "run_id": run_id,
+        "now": now,
+        "schema_check": report,
+        "ledger_attestation": attest.sign(signer, "ledger", RUN_ID, "1.4.0", issued, {"healthy": healthy}),
+        "schema_attestation": attest.sign(signer, "schema", RUN_ID, "1.4.0", issued, _schema_body(report)),
+    }
 
 
 def issued_consent(app_id=TARGET, scope="apply", granted="2026-11-01", expires="2026-12-31"):
@@ -73,8 +99,20 @@ class ShippedPolicyTests(unittest.TestCase):
 
     def test_linkedin_authorization_recorded_with_source(self):
         auth = load_policy(POLICY_PATH)["authorization"]["linkedin_auto_send"]
-        self.assertEqual(auth["status"], "granted")
         self.assertIn("let linkedin send automatically", auth["source"])
+        self.assertIn(auth["status"], {"granted", "unverified"})
+
+    def test_shipped_policy_is_draft_only_while_authorization_unverified(self):
+        p = load_policy(POLICY_PATH)
+        auth = p["authorization"]["linkedin_auto_send"]
+        if auth["status"] != "granted":
+            self.assertFalse(p["outreach"]["auto_send_invitations"])
+            self.assertFalse(p["outreach"]["auto_send_messages"])
+            isolated = load_policy(POLICY_PATH)
+            isolated["ledger"]["transactional"] = True
+            d = decide(ctx("send_invitation"), isolated, {**USAGE, "pending_invitations": 5}, side_effect_facts())
+            self.assertFalse(d.allowed)
+            self.assertIn("auto_send", d.reason)
 
 
 class SideEffectGateTests(unittest.TestCase):
@@ -105,8 +143,10 @@ class SideEffectGateTests(unittest.TestCase):
         self.assertIn("stale", d.reason)
 
     def test_missing_schema_check_blocks(self):
-        d = decide(ctx("send_message"), self.policy, USAGE, {"ledger_attestation": {"healthy": True}, "now": NOW})
-        self.assertIn("no schema check", d.reason)
+        f = side_effect_facts()
+        del f["schema_check"], f["schema_attestation"]
+        d = decide(ctx("send_message"), self.policy, USAGE, f)
+        self.assertIn("schema attestation", d.reason)
 
 
 class PolicyGateTests(unittest.TestCase):
