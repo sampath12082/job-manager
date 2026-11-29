@@ -309,9 +309,20 @@ class TrustedKeyGateTests(unittest.TestCase):
     def setUp(self):
         self.policy = live_policy()
 
+    def test_shipped_trust_with_missing_key_file_fails_closed(self):
+        # Independent of the host: the shipped path is pointed at a file that does not exist.
+        missing = Path(tempfile.gettempdir()) / "jobmgr-no-shipped-key.pem"
+        with mock.patch.object(attest, "SHIPPED_TRUSTED_KEY_PATH", missing):
+            d = _decide(ctx("send_invitation"), self.policy, {**USAGE, "pending_invitations": 5}, side_effect_facts(),
+                        attest.shipped_trust(self.policy))
+        self.assertFalse(d.allowed)
+        self.assertIn("fail closed", d.reason)
+
     def test_shipped_trust_without_pin_fails_closed(self):
-        d = _decide(ctx("send_invitation"), self.policy, {**USAGE, "pending_invitations": 5}, side_effect_facts(),
-                    attest.shipped_trust(self.policy))
+        unpinned = copy.deepcopy(self.policy)
+        unpinned["attestation"]["trusted_key_sha256"] = None
+        d = _decide(ctx("send_invitation"), unpinned, {**USAGE, "pending_invitations": 5}, side_effect_facts(),
+                    attest.shipped_trust(unpinned))
         self.assertFalse(d.allowed)
         self.assertIn("fail closed", d.reason)
 
