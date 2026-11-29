@@ -36,7 +36,9 @@ Code-level controls for the job-search agents (JOB, LINKEDIN, MANAGER). The Goog
 
 ## Limitations
 
-- **Ledger is local.** The ledger is a file on the computer that runs it, and a lock file stops two runs on that same computer from writing at once. Runs on a different computer (such as the cloud) have their own copy of the file and cannot see each other's records. Two runs could then both send the same invitation or repeat a submit. The ledger must move to a shared store (a database table or a sheet tab with a unique key on `action_id`) before live agents use it.
+- **Ledger lives in the Google Sheet.** The ledger is the `Ledger` tab in Job_Tracker, which every run can already reach. `src/jobmgr/sheet_ledger.py` uses a "first intent row wins" protocol: a run writes INTENDED, reads the tab back, and proceeds only if its row is the first open one. Rows are only appended, never inserted, sorted or edited.
+- **The sheet has no transactions.** Two runs writing in the same instant are settled by row order on read-back. That is enough for a few scheduled runs a day. If runs ever write in parallel, move the ledger to a SQL Server table with a unique key on `action_id`.
+- `src/jobmgr/ledger.py` is a local-file version kept for tests only. Do not use it for live runs.
 - A stale lock file (from a crashed run) must be removed by hand after confirming no run is active.
 - The gate checks policy rules. It does not evaluate scores or resume quality. Those come from the evaluator layer.
 - Quality evaluators and the scoring model are not implemented here.
