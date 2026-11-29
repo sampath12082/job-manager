@@ -24,6 +24,7 @@ import hmac
 import json
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -83,14 +84,15 @@ class NonceStore:
     """Single-use nonces per agent, kept in SQLite so a restart does not reopen the window."""
 
     def __init__(self, path: str):
-        self._db = sqlite3.connect(path)
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute("CREATE TABLE IF NOT EXISTS nonces (agent TEXT NOT NULL, nonce TEXT NOT NULL, "
                          "ts INTEGER NOT NULL, PRIMARY KEY (agent, nonce))")
         self._db.commit()
 
     def consume(self, agent: str, nonce: str, ts: int, now: int) -> bool:
         """True when the nonce is new. Old entries outside the window are pruned first."""
-        with self._db:
+        with self._lock, self._db:
             self._db.execute("DELETE FROM nonces WHERE ts < ?", (now - FRESHNESS_SECONDS,))
             try:
                 self._db.execute("INSERT INTO nonces (agent, nonce, ts) VALUES (?, ?, ?)", (agent, nonce, ts))

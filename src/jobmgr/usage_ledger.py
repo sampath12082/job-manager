@@ -13,6 +13,7 @@ handling is not built yet.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
@@ -36,7 +37,8 @@ def local_day(now: int) -> str:
 
 class UsageLedger:
     def __init__(self, path: str):
-        self._db = sqlite3.connect(path, isolation_level=None)  # explicit transactions below
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)  # explicit transactions
         self._db.execute("CREATE TABLE IF NOT EXISTS daily_usage (day TEXT NOT NULL, kind TEXT NOT NULL, "
                          "n INTEGER NOT NULL, PRIMARY KEY (day, kind))")
         self._db.execute("CREATE TABLE IF NOT EXISTS pending_usage (kind TEXT PRIMARY KEY, n INTEGER NOT NULL)")
@@ -66,6 +68,11 @@ class UsageLedger:
     def decide_and_reserve(self, ctx: ActionContext, now: int,
                            decide: Callable[[dict], Decision]) -> Decision:
         """Read counts, decide, and reserve on allow, all in one IMMEDIATE transaction."""
+        with self._lock:
+            return self._decide_and_reserve(ctx, now, decide)
+
+    def _decide_and_reserve(self, ctx: ActionContext, now: int,
+                            decide: Callable[[dict], Decision]) -> Decision:
         day = local_day(now)
         self._db.execute("BEGIN IMMEDIATE")
         try:
@@ -81,4 +88,5 @@ class UsageLedger:
 
     def snapshot(self, now: int) -> dict:
         """Read-only view for tests and for the owner."""
-        return self._read(local_day(now))
+        with self._lock:
+            return self._read(local_day(now))
