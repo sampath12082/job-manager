@@ -1,0 +1,60 @@
+{
+  "policy_version": "1.0.0",
+  "effective_date": "2026-11-29",
+  "source": "Owner decisions 29 Nov 2026 and Strategy tab rows (OUTREACH SWITCH, SAVED ANSWERS, EXPERIENCE FIGURES)",
+  "outreach": {
+    "switch": "ON",
+    "auto_send_invitations": true,
+    "auto_send_messages": true,
+    "invitation_withdrawal": "forbidden",
+    "already_sent_invitations_editable": false
+  },
+  "caps": {
+    "daily_invitations": null,
+    "daily_messages": null,
+    "daily_applications": null,
+    "pending_invitation_ceiling": null,
+    "_note": "null means not configured. The gate denies any action whose cap is null (fail closed). Set values from the Strategy tab before running."
+  },
+  "applications": {
+    "applied_requires_portal_confirmation": true,
+    "manual_submission_status": "Mannually-Applied",
+    "min_jd_must_have_coverage_pct": 70,
+    "salary_on_portal_profiles": "blank_or_portal_minimum"
+  },
+  "scoring": {
+    "interview_score_bands": [
+      {"min": 90, "max": 100, "action": "priority1_referral_first_expedite"},
+      {"min": 85, "max": 89, "action": "priority2_referral_then_apply"},
+      {"min": 75, "max": 84, "action": "priority3_direct_apply"},
+      {"min": 70, "max": 74, "action": "review_queue"},
+      {"min": 65, "max": 69, "action": "weekly_watchlist"},
+      {"min": 0, "max": 64, "action": "reject_with_reason"}
+    ]
+  },
+  "quality_gates": {
+    "pass": [95, 100],
+    "pass_with_warnings": [90, 94],
+    "retry": [75, 89],
+    "block": [0, 74],
+    "critical_failures_always_block": true
+  },
+  "recovery": {"max_automatic_retries": 2},
+  "allowed_actions": [
+    "send_invitation",
+    "send_message",
+    "apply",
+    "mark_applied",
+    "update_tracker",
+    "upload_resume",
+    "update_portal_profile"
+  ],
+  "forbidden_actions": [
+    "withdraw_invitation",
+    "edit_sent_invitation",
+    "resend_sent_invitation",
+    "enter_password",
+    "solve_captcha",
+    "enter_otp"
+  ]
+}
