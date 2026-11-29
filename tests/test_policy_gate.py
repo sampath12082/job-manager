@@ -28,9 +28,18 @@ class PolicyGateTests(unittest.TestCase):
         self.policy = configured_policy()
 
     def test_unconfigured_cap_fails_closed(self):
-        d = decide(ctx("send_invitation"), load_policy(POLICY_PATH), USAGE)
+        p = load_policy(POLICY_PATH)
+        p["caps"]["daily_invitations"] = None
+        d = decide(ctx("send_invitation"), p, USAGE)
         self.assertFalse(d.allowed)
         self.assertIn("fail closed", d.reason)
+
+    def test_shipped_caps_match_strategy_pacing(self):
+        p = load_policy(POLICY_PATH)
+        self.assertEqual(p["caps"]["daily_invitations"], 5)
+        self.assertEqual(p["caps"]["pending_invitation_ceiling"], 40)
+        d = decide(ctx("send_invitation"), p, {**USAGE, "pending_invitations": 40})
+        self.assertFalse(d.allowed)
 
     def test_withdrawal_and_sent_invitation_edits_forbidden(self):
         for action in ("withdraw_invitation", "edit_sent_invitation", "resend_sent_invitation"):

@@ -1,5 +1,5 @@
 {
-  "policy_version": "1.1.0",
+  "policy_version": "1.1.1",
   "effective_date": "2026-11-29",
   "source": "Owner decisions 29 Nov 2026 (LinkedIn auto-send, no withdrawals, 8.8 years) and Strategy tab rows (OUTREACH SWITCH, SAVED ANSWERS, EXPERIENCE FIGURES)",
   "outreach": {
@@ -11,17 +11,16 @@
     "_note": "Owner decision 29 Nov 2026 overrides the earlier drafts-only rule. Set auto_send_* to false (or switch to OFF) to return to draft-only; the gate honours these flags."
   },
   "caps": {
-    "daily_invitations": null,
-    "daily_messages": null,
-    "daily_applications": null,
-    "pending_invitation_ceiling": null,
-    "_note": "null means not configured. The gate denies any action whose cap is null (fail closed). Set values from the Strategy tab before running."
+    "daily_invitations": 5,
+    "daily_messages": 5,
+    "daily_applications": 10,
+    "pending_invitation_ceiling": 40,
+    "_note": "Sources: daily_invitations=5 and pending_invitation_ceiling=40 come from the Strategy tab INVITE PACING directive (Manager, 21 Nov 2026: max 5 new requests a day; send nothing while pending invites are above 40). daily_messages=5 is a judgment call to match the invite pace for referral messages. daily_applications=10 is a judgment call: enough to work the fit-gated list without outrunning the verification checks. Change any value here; the gate fails closed if one is set to null."
   },
   "applications": {
     "direct_apply_requires_owner_consent": true,
     "applied_requires_portal_confirmation": true,
-    "manual_submission_status": "Mannually-Applied",
-    "_note": "Status string matches the owner's saved preference wording. Confirm before changing it, because the tracker and Insights rely on it.",
+    "manual_submission_status": "Manually-Applied",
     "min_jd_must_have_coverage_pct": 70,
     "salary_on_portal_profiles": "blank_or_portal_minimum"
   },

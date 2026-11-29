@@ -31,12 +31,12 @@ Code-level controls for the job-search agents (JOB, LINKEDIN, MANAGER). The Goog
 ## Decisions to confirm
 
 - **Auto-send is on.** This follows the 29 Nov owner decision ("let linkedin send automatically"). The earlier drafts-only rule is overridden. Switch the flags in the policy file to revert.
-- **Caps are `null`.** Set the daily caps and pending ceiling from the Strategy tab before any live run.
-- **Manual status spelling.** The policy uses `Mannually-Applied` to match the owner's saved wording. Confirm before changing it.
+- **Caps are set.** Daily invitations 5 and pending ceiling 40 come from the Strategy tab INVITE PACING directive. Daily messages 5 and daily applications 10 are judgment calls, recorded in the policy file.
+- **Manual status is `Manually-Applied`** (corrected spelling).
 
 ## Limitations
 
-- The ledger and its lock are local files. They are safe for one process on one machine. Cloud or multi-machine runs need a shared store with a unique constraint on `action_id`.
+- **Ledger is local.** The ledger is a file on the computer that runs it, and a lock file stops two runs on that same computer from writing at once. Runs on a different computer (such as the cloud) have their own copy of the file and cannot see each other's records. Two runs could then both send the same invitation or repeat a submit. The ledger must move to a shared store (a database table or a sheet tab with a unique key on `action_id`) before live agents use it.
 - A stale lock file (from a crashed run) must be removed by hand after confirming no run is active.
 - The gate checks policy rules. It does not evaluate scores or resume quality. Those come from the evaluator layer.
 - Quality evaluators and the scoring model are not implemented here.
