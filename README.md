@@ -6,7 +6,7 @@ Code-level controls for the job-search agents (JOB, LINKEDIN, MANAGER). The Goog
 
 ## Layout
 
-- `policy/policy.v1.json` (v1.3.0): LinkedIn authorization record, outreach switch and flags, ledger switch, caps, application and consent settings, evidence kinds, score bands, quality gates, allowed and forbidden actions.
+- `policy/policy.v1.json` (v1.4.0): LinkedIn authorization record (status unverified; auto-send flags false), outreach switch and flags, ledger switch, caps, application and consent settings, evidence kinds, score bands, quality gates, allowed and forbidden actions.
 - `policy/schemas/applications.v1.json`: expected Applications header contract (25 columns, A to Y).
 - `src/jobmgr/policy_gate.py`: deny-by-default gate. Side effects need the ledger switch, a healthy ledger attestation, and a recent matching schema check. Applications also need a trusted consent source and a VerifiedConsent issued by the store.
 - `src/jobmgr/transactional_ledger.py`: atomic claim and conditional transitions over any DB-API connection. Tested with sqlite3 (10 concurrent threads, one winner). Completion requires a resolving evidence reference. `health_check()` produces the attestation.
@@ -14,9 +14,11 @@ Code-level controls for the job-search agents (JOB, LINKEDIN, MANAGER). The Goog
 - `src/jobmgr/evidence.py`: evidence verifier. No resolvers are wired, so every reference is unverifiable and completion records OUTCOME_UNKNOWN.
 - `src/jobmgr/schema_check.py`: compares a live header capture with the contract and names each drift.
 - `src/jobmgr/schema.py`, `contracts.py`: row validation and typed IDs.
+- `src/jobmgr/attestation.py`: Ed25519-signed ledger and schema attestations, bound to run_id, policy_version and component, 30-minute freshness.
+- `src/jobmgr/consent.py`: `grant_signed()` accepts consent only with an owner signature when an owner public key is configured.
 - `src/jobmgr/sheet_ledger.py`, `ledger.py`: earlier ledgers kept for review and tests. Not safe locks. Not used for side effects.
-- `sql/ledger.sql`: SQL Server proposal. Not deployed.
-- `tests/`: 100 unit tests. `helpers.py` holds shared test setup. `fixtures/live_capture_applications_headers.json` is the 29 Nov 2026 live read.
+- `sql/ledger.sql`: SQL Server proposal. Not deployed; not tested.
+- `tests/`: 119 unit tests (run the command below for the current count). `helpers.py` holds shared test setup. `fixtures/live_capture_applications_headers.json` is the 29 Nov 2026 live read.
 
 ## Run the tests
 
