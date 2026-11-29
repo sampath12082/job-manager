@@ -1,13 +1,16 @@
 """Code-enforced policy gate. Deny by default; every decision carries a reason.
 
-The gate enforces: forbidden and allowed action lists, the outreach switch and
-auto-send flags, daily caps and the pending ceiling (fail closed when unset),
-usage counts being present, and for applications the owner consent, verified
-answers, JD coverage threshold and score band.
+The gate enforces, in order:
+  1. forbidden and allowed action lists
+  2. transactional ledger: no side-effect action runs unless ledger.transactional is true
+  3. usage counts present (fail closed)
+  4. outreach switch and auto-send flags
+  5. caps and pending ceiling (fail closed when unset)
+  6. for applications: a scoped, dated owner consent record, verified answers,
+     JD coverage threshold and score band, and the daily application cap
 
-The gate does not decide scores or quality outcomes. Those come from the
-evaluators; score_band() and quality_outcome() only map numbers to the policy's
-declared bands.
+The gate does not decide scores or quality outcomes. score_band() and quality_outcome()
+only map numbers to the policy's declared bands.
 """
 from dataclasses import dataclass
 import json
@@ -17,6 +20,7 @@ from typing import Optional
 from .contracts import ActionContext
 
 REQUIRED_USAGE_KEYS = {"invitations", "pending_invitations", "messages", "applications"}
+CONSENT_KEYS = ("application_id", "granted_by", "granted_at", "expires_at", "scope")
 
 
 @dataclass(frozen=True)
@@ -27,8 +31,9 @@ class Decision:
 
 def load_policy(path: Path) -> dict:
     policy = json.loads(Path(path).read_text(encoding="utf-8"))
-    for key in ("policy_version", "outreach", "caps", "applications", "scoring",
-                "quality_gates", "allowed_actions", "forbidden_actions"):
+    for key in ("policy_version", "ledger", "side_effect_actions", "outreach", "caps",
+                "applications", "evidence_kinds", "scoring", "quality_gates",
+                "allowed_actions", "forbidden_actions"):
         if key not in policy:
             raise ValueError(f"policy missing key: {key}")
     return policy
@@ -68,9 +73,36 @@ def _cap_check(name: str, cap, used: int) -> Optional[Decision]:
     return None
 
 
+def consent_error(consent: Optional[dict], target_key: str, today: Optional[str], policy: dict) -> Optional[str]:
+    """Return why a consent record is not valid for this application, or None if it is valid.
+
+    Dates are ISO YYYY-MM-DD strings. The caller supplies today's date so the check is deterministic.
+    """
+    apps = policy["applications"]
+    if not consent:
+        return "no consent record for this application"
+    missing = [k for k in CONSENT_KEYS if not consent.get(k)]
+    if missing:
+        return f"consent record incomplete: {missing}"
+    if consent["granted_by"] not in apps["consent_grantors"]:
+        return f"consent granted by '{consent['granted_by']}', who is not an approved grantor"
+    if consent["scope"] != apps["consent_scope"]:
+        return f"consent scope '{consent['scope']}' does not cover '{apps['consent_scope']}'"
+    if consent["application_id"] != target_key:
+        return "consent covers a different application"
+    if not today:
+        return "today's date not supplied; cannot check consent expiry (fail closed)"
+    if not (consent["granted_at"] <= today <= consent["expires_at"]):
+        return f"consent not in effect on {today} (valid {consent['granted_at']} to {consent['expires_at']})"
+    return None
+
+
+SIDE_EFFECT_NOTE = "transactional ledger required before side effects (ledger.transactional is false)"
+
+
 def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] = None) -> Decision:
     """usage: today's counts {"invitations", "pending_invitations", "messages", "applications"}.
-    facts: per-action evidence, e.g. {"owner_consent", "required_answers_verified", "jd_coverage_pct", "interview_score"}.
+    facts: {"consent": {...}, "today": "YYYY-MM-DD", "required_answers_verified", "jd_coverage_pct", "interview_score"}.
     """
     facts = facts or {}
     version = policy["policy_version"]
@@ -79,6 +111,9 @@ def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] 
         return Decision(False, f"{ctx.action_type} is forbidden by policy {version}")
     if ctx.action_type not in policy["allowed_actions"]:
         return Decision(False, f"{ctx.action_type} is not in the allowed list (fail closed)")
+
+    if ctx.action_type in policy["side_effect_actions"] and not policy["ledger"]["transactional"]:
+        return Decision(False, SIDE_EFFECT_NOTE)
 
     if usage is None or not REQUIRED_USAGE_KEYS <= set(usage):
         return Decision(False, "usage counts missing or incomplete; refusing capped action (fail closed)")
@@ -106,8 +141,10 @@ def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] 
             return d
 
     if ctx.action_type == "apply":
-        if policy["applications"]["direct_apply_requires_owner_consent"] and facts.get("owner_consent") is not True:
-            return Decision(False, "no owner consent recorded for this application")
+        if policy["applications"]["direct_apply_requires_owner_consent"]:
+            err = consent_error(facts.get("consent"), ctx.target_key, facts.get("today"), policy)
+            if err:
+                return Decision(False, err)
         if facts.get("required_answers_verified") is not True:
             return Decision(False, "required answers not verified")
         coverage = facts.get("jd_coverage_pct")

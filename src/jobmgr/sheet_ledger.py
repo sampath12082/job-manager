@@ -1,33 +1,38 @@
 """Action ledger stored in a Google Sheet tab ("Ledger" in Job_Tracker).
 
-The sheet is already the shared record that every run can reach, so the ledger lives there.
-This module does not call Google itself. The caller passes two functions:
-  append_row(row: dict)   appends one row at the bottom of the tab
-  read_rows() -> list     returns every ledger row in sheet order (header excluded)
+STATUS: NOT A SAFE LOCK. Policy ledger.transactional is false, so the gate blocks every
+side-effect action while this ledger is the only record. This module is kept so the
+protocol can be tested and reviewed. It is not to be used to authorise a send or an apply.
 
-Protocol ("first intent row wins"):
+Why it is unsafe: Google Sheets has no compare-and-set. Run A can append, read back and see
+only its own row, then act. Run B can append before A's row is visible to it, read back, see
+only its own row, and also act. Both act. Reads are not guaranteed to reflect a write made
+a moment earlier, so "first row wins" cannot be proven.
+
+The intended replacement is sql/ledger.sql: one row per action_id, a primary key, and
+conditional UPDATE statements that check the row count.
+
+Protocol as implemented (for reference):
   1. A run appends an INTENDED row for its action_id.
-  2. It reads the tab back. Among rows for that action_id, the first INTENDED row
-     after the last FAILED row owns the action.
-  3. Only the owner may write VERIFIED, FAILED or OUTCOME_UNKNOWN for that action.
-     A run that does not own it stops and writes nothing more.
-
-Rules the sheet must follow: rows are only appended, never inserted, sorted or deleted,
-and a row is never edited after it is written.
-
-LIMITATION: the sheet has no transactions or unique keys. Two runs writing in the same
-instant are resolved by sheet row order after both reads. This is strong enough for
-a few scheduled runs a day. If the agents ever run many writes in parallel, move the
-ledger to a database table with a unique key on action_id.
+  2. It reads the tab back. The first INTENDED row after the last FAILED row owns the action.
+  3. Only the owner may write VERIFIED, FAILED or OUTCOME_UNKNOWN. Evidence must be typed:
+     "<kind>:<reference>" where kind is one of EVIDENCE_KINDS.
 """
+import re
 from datetime import datetime, timezone
 
 COLUMNS = ["action_id", "run_id", "state", "evidence", "at_utc"]
-TERMINAL = {"VERIFIED"}
+EVIDENCE_KINDS = ("portal_confirmation", "gmail_thread", "screenshot", "sent_list", "naukri_history")
+_EVIDENCE = re.compile(r"^(" + "|".join(EVIDENCE_KINDS) + r"):\S.*$")
+TRANSACTIONAL = False  # documented above; the policy file must agree before any side effect
 
 
 class ConflictError(RuntimeError):
-    """Another run owns this action. The caller must stop and write nothing for it."""
+    """Another run owns this action, or the transition is not allowed. The caller stops and writes nothing more."""
+
+
+def valid_evidence(evidence: str) -> bool:
+    return bool(evidence) and _EVIDENCE.match(evidence) is not None
 
 
 def _summarise(events: list):
@@ -38,11 +43,10 @@ def _summarise(events: list):
         if s == "INTENDED":
             if owner is None and state in (None, "FAILED"):
                 owner, state = e["run_id"], "INTENDED"
-            # any later INTENDED row while an owner exists is a loser and is ignored
         elif s == "FAILED":
             state, owner = "FAILED", None
         elif s in ("VERIFIED", "OUTCOME_UNKNOWN"):
-            state = s  # owner is kept: the same run must act, or a reconciler after UNKNOWN
+            state = s  # owner is kept
     return state, owner
 
 
@@ -77,17 +81,20 @@ class SheetLedger:
             if len(intents) - 1 >= self.max_retries:
                 raise ConflictError(f"retry limit {self.max_retries} reached for {action_id}; escalate")
         self._append(self._row(action_id, run_id, "INTENDED"))
-        # read back: only the owner of the open window proceeds
         _, owner = _summarise(self._events(action_id))
         if owner != run_id:
             raise ConflictError(f"{action_id} was intended first by {owner}; this run stops")
 
+    def _check_evidence(self, evidence: str) -> None:
+        if not valid_evidence(evidence):
+            raise ValueError(
+                f"evidence must be '<kind>:<reference>' with kind in {EVIDENCE_KINDS}; got {evidence!r}")
+
     def _owned_write(self, action_id, run_id, to, evidence):
-        if not evidence:
-            raise ValueError(f"{to} needs evidence (confirmation id, status or screenshot reference)")
+        self._check_evidence(evidence)
         state, owner = _summarise(self._events(action_id))
         if state == "OUTCOME_UNKNOWN":
-            pass  # any run may reconcile, but only with evidence
+            pass  # any run may reconcile, with typed evidence
         elif state == "INTENDED" and owner == run_id:
             pass
         else:
@@ -101,6 +108,7 @@ class SheetLedger:
         self._owned_write(action_id, run_id, "FAILED", evidence)
 
     def mark_unknown(self, action_id: str, run_id: str, evidence: str) -> None:
+        self._check_evidence(evidence)
         state, owner = _summarise(self._events(action_id))
         if state != "INTENDED" or owner != run_id:
             raise ConflictError(f"{run_id} cannot mark {action_id} unknown (state={state}, owner={owner})")

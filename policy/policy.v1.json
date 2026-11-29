@@ -1,29 +1,44 @@
 {
-  "policy_version": "1.1.1",
+  "policy_version": "1.2.0",
   "effective_date": "2026-11-29",
-  "source": "Owner decisions 29 Nov 2026 (LinkedIn auto-send, no withdrawals, 8.8 years) and Strategy tab rows (OUTREACH SWITCH, SAVED ANSWERS, EXPERIENCE FIGURES)",
+  "source": "Owner messages 29 Nov 2026 (LinkedIn auto-send, no withdrawals, 8.8 years) and Strategy tab rows OUTREACH SWITCH, REFERRALS, SAVED ANSWERS, EXPERIENCE FIGURES OVERRIDE, INVITE PACING",
   "outreach": {
     "switch": "ON",
     "auto_send_invitations": true,
     "auto_send_messages": true,
     "invitation_withdrawal": "forbidden",
     "already_sent_invitations_editable": false,
-    "_note": "Owner decision 29 Nov 2026 overrides the earlier drafts-only rule. Set auto_send_* to false (or switch to OFF) to return to draft-only; the gate honours these flags."
+    "_note": "Auto-send is the owner's decision of 29 Nov 2026, which overrides the earlier drafts-only brief. Set auto_send_* to false (or switch to OFF) to return to draft-only. Effective only once ledger.transactional is true (see ledger)."
   },
+  "ledger": {
+    "backend": "google_sheet_first_intent",
+    "transactional": false,
+    "_note": "false means no side-effect action may run. The sheet ledger is not a safe lock. Set true only after a transactional store (see sql/ledger.sql) is live and the sheet ledger is retired for side effects."
+  },
+  "side_effect_actions": [
+    "send_invitation",
+    "send_message",
+    "apply",
+    "upload_resume",
+    "update_portal_profile"
+  ],
   "caps": {
     "daily_invitations": 5,
     "daily_messages": 5,
     "daily_applications": 10,
     "pending_invitation_ceiling": 40,
-    "_note": "Sources: daily_invitations=5 and pending_invitation_ceiling=40 come from the Strategy tab INVITE PACING directive (Manager, 21 Nov 2026: max 5 new requests a day; send nothing while pending invites are above 40). daily_messages=5 is a judgment call to match the invite pace for referral messages. daily_applications=10 is a judgment call: enough to work the fit-gated list without outrunning the verification checks. Change any value here; the gate fails closed if one is set to null."
+    "_note": "daily_invitations=5 and pending_invitation_ceiling=40 come from the Strategy tab INVITE PACING directive (Manager, 21 Nov 2026). daily_messages=5 and daily_applications=10 are judgment calls. The gate fails closed if any cap is null."
   },
   "applications": {
     "direct_apply_requires_owner_consent": true,
+    "consent_grantors": ["Sampath Kumar Asealu"],
+    "consent_scope": "apply",
     "applied_requires_portal_confirmation": true,
     "manual_submission_status": "Manually-Applied",
     "min_jd_must_have_coverage_pct": 70,
     "salary_on_portal_profiles": "blank_or_portal_minimum"
   },
+  "evidence_kinds": ["portal_confirmation", "gmail_thread", "screenshot", "sent_list", "naukri_history"],
   "scoring": {
     "interview_score_bands": [
       {"min": 90, "max": 100, "action": "priority1_referral_first_expedite", "direct_apply": false},
