@@ -12,14 +12,20 @@ class SchemaTests(unittest.TestCase):
     def test_empty_headers_fail_closed(self):
         self.assertTrue(validate_row({"Date": "x"}, []))
 
-    def test_missing_and_extra_columns_reported(self):
+    def test_unknown_column_rejected(self):
         errs = validate_row({"Date": "x", "Rogue": "y"}, HEADERS)
-        self.assertTrue(any("missing" in e for e in errs))
         self.assertTrue(any("unknown" in e for e in errs))
 
-    def test_complete_row_passes(self):
-        row = {h: "v" for h in HEADERS}
-        self.assertEqual(validate_row(row, HEADERS), [])
+    def test_optional_columns_may_be_absent_or_empty(self):
+        self.assertEqual(validate_row({"Date": "x", "Company": "Acme"}, HEADERS), [])
+
+    def test_required_columns_enforced(self):
+        errs = validate_row({"Date": "x", "Company": ""}, HEADERS, required=("Company", "Job Title"))
+        self.assertTrue(any("Company" in e for e in errs))
+        self.assertTrue(any("Job Title" in e for e in errs))
+
+    def test_required_column_missing_from_headers_fails(self):
+        self.assertTrue(validate_row({}, HEADERS, required=("Nope",)))
 
     def test_header_drift_raises(self):
         with self.assertRaises(ValueError):
@@ -29,7 +35,7 @@ class SchemaTests(unittest.TestCase):
 class LedgerTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.ledger = Ledger(Path(self.dir.name) / "ledger.jsonl")
+        self.ledger = Ledger(Path(self.dir.name) / "ledger.jsonl", max_retries=2, lock_timeout=0.5)
 
     def tearDown(self):
         self.dir.cleanup()
@@ -49,12 +55,40 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ledger.verify("apply-2", "RUN-1", "")
 
-    def test_unknown_outcome_is_recorded_not_retried_blindly(self):
-        self.ledger.intend("submit-3", "RUN-1")
-        self.ledger.mark_unknown("submit-3", "RUN-1", "timeout after submit click")
-        self.assertEqual(self.ledger.state_of("submit-3"), "OUTCOME_UNKNOWN")
+    def test_verified_is_terminal(self):
+        self.ledger.intend("apply-3", "RUN-1")
+        self.ledger.verify("apply-3", "RUN-1", "conf-1")
         with self.assertRaises(ValueError):
-            self.ledger.intend("submit-3", "RUN-2")
+            self.ledger.fail("apply-3", "RUN-1", "late failure")
+
+    def test_unknown_outcome_blocks_retry_until_reconciled(self):
+        self.ledger.intend("submit-4", "RUN-1")
+        self.ledger.mark_unknown("submit-4", "RUN-1", "timeout after submit click")
+        with self.assertRaises(ValueError):
+            self.ledger.intend("submit-4", "RUN-2")
+        self.ledger.verify("submit-4", "RUN-2", "portal shows application id 4455")
+        self.assertEqual(self.ledger.state_of("submit-4"), "VERIFIED")
+
+    def test_unknown_outcome_needs_evidence_to_reconcile(self):
+        self.ledger.intend("submit-5", "RUN-1")
+        self.ledger.mark_unknown("submit-5", "RUN-1", "timeout")
+        with self.assertRaises(ValueError):
+            self.ledger.fail("submit-5", "RUN-2", "")
+
+    def test_retry_after_failure_limited(self):
+        self.ledger.intend("apply-6", "RUN-1")
+        self.ledger.fail("apply-6", "RUN-1", "form error")
+        self.ledger.intend("apply-6", "RUN-2")
+        self.ledger.fail("apply-6", "RUN-2", "form error")
+        self.ledger.intend("apply-6", "RUN-3")
+        self.ledger.fail("apply-6", "RUN-3", "form error")
+        with self.assertRaises(ValueError):
+            self.ledger.intend("apply-6", "RUN-4")
+
+    def test_lock_held_by_another_run_times_out(self):
+        self.ledger.lock_path.write_text("held")
+        with self.assertRaises(TimeoutError):
+            self.ledger.intend("apply-7", "RUN-1")
 
 
 if __name__ == "__main__":

@@ -1,22 +1,23 @@
 """Fail-closed schema validation for tracker rows.
 
-Headers come from the live sheet. An empty or mismatched header list blocks the write.
+Headers come from the live sheet. An empty header list blocks the write.
+Each record type declares its required columns; optional columns may be absent or empty.
+Columns not in the live headers are always rejected.
 """
 
 
-def validate_row(row: dict, live_headers: list) -> list:
+def validate_row(row: dict, live_headers: list, required: tuple = ()) -> list:
     if not live_headers:
         return ["no live headers supplied; refusing to write (fail closed)"]
     errors = []
-    missing = [h for h in live_headers if h not in row]
-    extra = [k for k in row if k not in live_headers]
-    if missing:
-        errors.append(f"missing columns: {missing}")
-    if extra:
-        errors.append(f"unknown columns: {extra}")
-    for h in live_headers:
-        if h in row and row[h] is None:
-            errors.append(f"null value in column: {h}")
+    unknown = [k for k in row if k not in live_headers]
+    if unknown:
+        errors.append(f"unknown columns: {unknown}")
+    for h in required:
+        if h not in live_headers:
+            errors.append(f"required column not in live headers: {h}")
+        elif h not in row or row[h] is None or str(row[h]).strip() == "":
+            errors.append(f"required column empty: {h}")
     return errors
 
 

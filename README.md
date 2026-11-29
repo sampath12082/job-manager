@@ -1,32 +1,42 @@
 # job-manager
 
-Code-level controls for the job-search agents (JOB, LINKEDIN, MANAGER). The Google Sheet tracker stays the system of record. This repo holds the rules the agents must pass before they act.
+Code-level controls for the job-search agents (JOB, LINKEDIN, MANAGER). The Google Sheet tracker stays the system of record. This repo holds the rules an agent must pass before it acts.
+
+**Status: not wired to the live scheduled agents.** The scheduled prompts do not call this code yet. Do not connect it until the ledger has a shared store (see Limitations).
 
 ## Layout
 
-- `policy/policy.v1.json`: the single versioned policy (outreach switch, caps, fit gate, score bands, quality gates, allowed and forbidden actions).
-- `src/jobmgr/contracts.py`: typed IDs (`run_id`, `task_id`, `action_id`) that every write carries.
-- `src/jobmgr/policy_gate.py`: deny-by-default gate. Unconfigured caps fail closed.
-- `src/jobmgr/schema.py`: tracker row validation against the live headers. Empty or drifted headers block the write.
-- `src/jobmgr/ledger.py`: append-only ledger with INTENDED, VERIFIED, FAILED and OUTCOME_UNKNOWN states. Duplicate intents are blocked.
-- `tests/`: unit tests for each control.
+- `policy/policy.v1.json`: the versioned policy (outreach switch and auto-send flags, caps, application rules, score bands, quality gates, allowed and forbidden actions).
+- `src/jobmgr/contracts.py`: typed IDs (`run_id`, `task_id`, `action_id`) for every write.
+- `src/jobmgr/policy_gate.py`: deny-by-default gate. Enforces the outreach switch, auto-send flags, caps, usage counts, and application consent, verified answers, JD coverage and score band. Also maps scores to bands and quality outcomes.
+- `src/jobmgr/schema.py`: tracker row validation. Rejects unknown columns, checks required columns per record type, and blocks writes when live headers are missing or drifted.
+- `src/jobmgr/ledger.py`: action ledger with a transition table, fsync, a lock file and a retry limit.
+- `tests/`: unit tests for each module (stdlib only, Python 3.9+).
 
 ## Run the tests
 
     cd job-manager
     PYTHONPATH=src python -m unittest discover -s tests -v
 
-No third-party packages are needed (Python 3.9+).
-
 ## Rules the code enforces
 
 1. Withdrawing or editing a sent invitation is always denied.
-2. Any cap set to `null` denies the action until the value is set from the Strategy tab.
-3. Applied needs portal confirmation. Otherwise the status stays pending.
-4. A verified outcome needs evidence (confirmation ID, status or screenshot reference).
-5. A recorded `action_id` cannot be intended twice. An OUTCOME_UNKNOWN action is checked against external state before any retry.
+2. Invitations and messages are sent only when the outreach switch is ON and the matching `auto_send_*` flag is true. Setting either to off returns the system to draft-only.
+3. Any cap set to `null` denies the action. Missing or incomplete usage counts also deny capped actions.
+4. Direct application needs recorded owner consent, verified required answers, JD must-have coverage at or above 70%, and an interview score in the priority-3 band (75 to 84).
+5. Applied needs portal confirmation. Manual submissions stay pending until confirmed.
+6. A verified or failed outcome needs evidence. VERIFIED is terminal.
+7. An OUTCOME_UNKNOWN action can only move to VERIFIED or FAILED with reconciliation evidence. A FAILED action can be retried at most twice.
 
-## Open items
+## Decisions to confirm
 
-- Daily caps and the pending-invitation ceiling are `null` in `policy.v1.json`. Set them from the Strategy tab before any live run.
-- The agents still run from scheduled prompts. Wiring them to call this code is a separate step.
+- **Auto-send is on.** This follows the 29 Nov owner decision ("let linkedin send automatically"). The earlier drafts-only rule is overridden. Switch the flags in the policy file to revert.
+- **Caps are `null`.** Set the daily caps and pending ceiling from the Strategy tab before any live run.
+- **Manual status spelling.** The policy uses `Mannually-Applied` to match the owner's saved wording. Confirm before changing it.
+
+## Limitations
+
+- The ledger and its lock are local files. They are safe for one process on one machine. Cloud or multi-machine runs need a shared store with a unique constraint on `action_id`.
+- A stale lock file (from a crashed run) must be removed by hand after confirming no run is active.
+- The gate checks policy rules. It does not evaluate scores or resume quality. Those come from the evaluator layer.
+- Quality evaluators and the scoring model are not implemented here.

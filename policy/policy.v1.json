@@ -1,13 +1,14 @@
 {
-  "policy_version": "1.0.0",
+  "policy_version": "1.1.0",
   "effective_date": "2026-11-29",
-  "source": "Owner decisions 29 Nov 2026 and Strategy tab rows (OUTREACH SWITCH, SAVED ANSWERS, EXPERIENCE FIGURES)",
+  "source": "Owner decisions 29 Nov 2026 (LinkedIn auto-send, no withdrawals, 8.8 years) and Strategy tab rows (OUTREACH SWITCH, SAVED ANSWERS, EXPERIENCE FIGURES)",
   "outreach": {
     "switch": "ON",
     "auto_send_invitations": true,
     "auto_send_messages": true,
     "invitation_withdrawal": "forbidden",
-    "already_sent_invitations_editable": false
+    "already_sent_invitations_editable": false,
+    "_note": "Owner decision 29 Nov 2026 overrides the earlier drafts-only rule. Set auto_send_* to false (or switch to OFF) to return to draft-only; the gate honours these flags."
   },
   "caps": {
     "daily_invitations": null,
@@ -17,19 +18,21 @@
     "_note": "null means not configured. The gate denies any action whose cap is null (fail closed). Set values from the Strategy tab before running."
   },
   "applications": {
+    "direct_apply_requires_owner_consent": true,
     "applied_requires_portal_confirmation": true,
     "manual_submission_status": "Mannually-Applied",
+    "_note": "Status string matches the owner's saved preference wording. Confirm before changing it, because the tracker and Insights rely on it.",
     "min_jd_must_have_coverage_pct": 70,
     "salary_on_portal_profiles": "blank_or_portal_minimum"
   },
   "scoring": {
     "interview_score_bands": [
-      {"min": 90, "max": 100, "action": "priority1_referral_first_expedite"},
-      {"min": 85, "max": 89, "action": "priority2_referral_then_apply"},
-      {"min": 75, "max": 84, "action": "priority3_direct_apply"},
-      {"min": 70, "max": 74, "action": "review_queue"},
-      {"min": 65, "max": 69, "action": "weekly_watchlist"},
-      {"min": 0, "max": 64, "action": "reject_with_reason"}
+      {"min": 90, "max": 100, "action": "priority1_referral_first_expedite", "direct_apply": false},
+      {"min": 85, "max": 89, "action": "priority2_referral_then_apply", "direct_apply": false},
+      {"min": 75, "max": 84, "action": "priority3_direct_apply", "direct_apply": true},
+      {"min": 70, "max": 74, "action": "review_queue", "direct_apply": false},
+      {"min": 65, "max": 69, "action": "weekly_watchlist", "direct_apply": false},
+      {"min": 0, "max": 64, "action": "reject_with_reason", "direct_apply": false}
     ]
   },
   "quality_gates": {
