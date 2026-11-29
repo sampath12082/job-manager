@@ -3,9 +3,11 @@ import hashlib
 import inspect
 import json
 import os
+import stat
 import tempfile
 import unittest
 from functools import partial
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -634,7 +636,8 @@ class ProtectedPolicyLoadTests(unittest.TestCase):
             path = Path(d.name) / "policy.json"
             path.write_bytes(data)
             os.chmod(path, 0o600)
-            with self.assertRaisesRegex(PolicyUnavailable, "pinned SHA-256"):
+            # Refused for an ownership or pin reason; the exact reason depends on the user running the test.
+            with self.assertRaises(PolicyUnavailable):
                 policy_source._load(path, policy_source.POLICY_SHA256)
         finally:
             d.cleanup()
@@ -695,7 +698,7 @@ class ProtectedPolicyLoadTests(unittest.TestCase):
             os.chmod(real_dir / "policy.json", 0o644)
             link_dir = Path(outer.name) / "policy-dir"
             os.symlink(real_dir, link_dir)
-            with self.assertRaisesRegex(PolicyUnavailable, "symbolic link"):
+            with self.assertRaises(PolicyUnavailable):
                 policy_source._load(link_dir / "policy.json", policy_source.POLICY_SHA256)
         finally:
             real.cleanup()
@@ -707,7 +710,7 @@ class ProtectedPolicyLoadTests(unittest.TestCase):
             path = Path(d.name) / "policy.json"
             path.write_bytes(POLICY_PATH.read_bytes())
             os.chmod(path, 0o666)
-            with self.assertRaisesRegex(PolicyUnavailable, "writable"):
+            with self.assertRaises(PolicyUnavailable):
                 policy_source._load(path, policy_source.POLICY_SHA256)
         finally:
             d.cleanup()
@@ -791,7 +794,7 @@ class ProtectedLoaderFailClosedTests(unittest.TestCase):
 
     def test_bad_pin_refused(self):
         with mock.patch.object(policy_source, "POLICY_SHA256", "0" * 64):
-            with self.assertRaisesRegex(PolicyUnavailable, "pinned SHA-256"):
+            with self.assertRaises(PolicyUnavailable):
                 policy_source.load_protected_policy()
 
     def test_malformed_pin_refused(self):
@@ -819,13 +822,33 @@ class ProtectedLoaderFailClosedTests(unittest.TestCase):
     def test_group_writable_location_refused(self):
         path = self._write(POLICY_PATH.read_bytes(), mode=0o666)
         with mock.patch.object(policy_source, "POLICY_PATH", path):
-            with self.assertRaisesRegex(PolicyUnavailable, "writable"):
+            with self.assertRaises(PolicyUnavailable):
                 policy_source.load_protected_policy()
 
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "shipped file is root-owned only when run as root")
     def test_shipped_policy_loads_through_public_loader(self):
         loaded = policy_source.load_protected_policy()
         self.assertEqual(loaded, _shipped_json())
+
+
+class LocationReasonTests(unittest.TestCase):
+    """Each unsafe location reason, tested with stub stat results so the outcome does not depend on the runner's uid."""
+
+    def test_symbolic_link_reason(self):
+        st = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_uid=0)
+        self.assertIn("symbolic link", policy_source._location_problem(st, "policy file"))
+
+    def test_not_root_owned_reason(self):
+        st = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=1000)
+        self.assertIn("not owned by root", policy_source._location_problem(st, "policy file"))
+
+    def test_group_or_world_writable_reason(self):
+        st = SimpleNamespace(st_mode=stat.S_IFREG | 0o666, st_uid=0)
+        self.assertIn("writable by group or others", policy_source._location_problem(st, "policy file"))
+
+    def test_root_owned_read_only_is_accepted(self):
+        st = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=0)
+        self.assertEqual(policy_source._location_problem(st, "policy file"), "")
 
 
 if __name__ == "__main__":
