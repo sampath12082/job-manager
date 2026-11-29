@@ -1,9 +1,20 @@
 """Code-enforced policy gate. Deny by default; every decision carries a reason.
 
+Public entry points: decide(ctx, usage, facts), decide_mark_applied(portal_confirmed), score_band(score)
+and quality_outcome(score, critical_failures). None takes a policy, a path, a key, a pin or an ownership
+setting. The policy comes from policy_source.load_protected_policy() (fixed file, pinned SHA-256,
+schema validated). The verifying key comes from the shipped trust root, which is built from that policy.
+Facts cannot supply a policy, key, path, pin or ownership setting. If the protected policy is unavailable,
+every decision is refused.
+
 Order of checks:
   1. forbidden and allowed action lists
-  2. side effects: transactional ledger enabled in policy AND a signed, run-bound, fresh ledger
-     attestation that reports healthy AND a signed, run-bound, fresh schema attestation that matches the contract
+  2. side effects:
+       a. transactional ledger enabled in policy
+       b. signed, run-bound, fresh ledger attestation that reports healthy
+       c. signed, run-bound, fresh schema attestation that matches the contract
+       d. claim_text (the exact text to emit) breaches no active held claim (claims.py)
+     Any exception in a-d denies the action.
   3. usage counts present (fail closed)
   4. outreach switch and auto-send flags
   5. caps (fail closed when unset)
@@ -12,17 +23,18 @@ Order of checks:
      priority-3 band; daily cap
 
 Limits: facts are supplied by the caller. The gate can refuse malformed or stale facts, but
-it cannot prove the caller ran the real health check. The agent layer must call
-TransactionalLedger.health_check() and schema_check.compare() itself on every run.
+it cannot prove the caller ran the real health check, nor that the caller emits the text it checked.
+The agent layer must call TransactionalLedger.health_check() and schema_check.compare() itself on
+every run, and must emit only the checked text.
 """
 from dataclasses import dataclass
-import json
-from pathlib import Path
 from typing import Optional
 
+from . import claims
 from .consent import VerifiedConsent, _ISSUER
+from .policy_source import PolicyUnavailable, load_protected_policy
 from .contracts import ActionContext
-from .attestation import verify as verify_attestation
+from .attestation import TrustConfig, TrustedKeyUnavailable, load_trusted_public_key, shipped_trust, verify as verify_attestation
 from .schema_check import SchemaReport, attestation_ok
 
 REQUIRED_USAGE_KEYS = {"invitations", "pending_invitations", "messages", "applications"}
@@ -34,17 +46,16 @@ class Decision:
     reason: str
 
 
-def load_policy(path: Path) -> dict:
-    policy = json.loads(Path(path).read_text(encoding="utf-8"))
-    for key in ("policy_version", "authorization", "ledger", "side_effect_actions", "outreach", "caps",
-                "applications", "evidence_kinds", "scoring", "quality_gates",
-                "allowed_actions", "forbidden_actions"):
-        if key not in policy:
-            raise ValueError(f"policy missing key: {key}")
-    return policy
+def score_band(score: Optional[float]) -> Optional[dict]:
+    """Band for an interview score from the protected policy. None when the policy is unavailable."""
+    try:
+        policy = load_protected_policy()
+    except PolicyUnavailable:
+        return None
+    return _score_band(score, policy)
 
 
-def score_band(score: Optional[float], policy: dict) -> Optional[dict]:
+def _score_band(score: Optional[float], policy: dict) -> Optional[dict]:
     if score is None or not (0 <= score <= 100):
         return None
     for band in policy["scoring"]["interview_score_bands"]:
@@ -53,7 +64,16 @@ def score_band(score: Optional[float], policy: dict) -> Optional[dict]:
     return None
 
 
-def quality_outcome(score: Optional[float], critical_failures: list, policy: dict) -> str:
+def quality_outcome(score: Optional[float], critical_failures: list) -> str:
+    """Quality outcome from the protected policy. BLOCKED when the policy is unavailable."""
+    try:
+        policy = load_protected_policy()
+    except PolicyUnavailable:
+        return "BLOCKED"
+    return _quality_outcome(score, critical_failures, policy)
+
+
+def _quality_outcome(score: Optional[float], critical_failures: list, policy: dict) -> str:
     if critical_failures and policy["quality_gates"]["critical_failures_always_block"]:
         return "BLOCKED"
     if score is None or not (0 <= score <= 100):
@@ -68,7 +88,7 @@ def quality_outcome(score: Optional[float], critical_failures: list, policy: dic
     return "BLOCKED"
 
 
-def _cap_check(name: str, cap, used: int) -> Optional[Decision]:
+def _cap_check(name: str, cap, used: int) -> Optional["Decision"]:
     if cap is None:
         return Decision(False, f"{name} cap not configured (fail closed)")
     if used >= cap:
@@ -76,17 +96,18 @@ def _cap_check(name: str, cap, used: int) -> Optional[Decision]:
     return None
 
 
-def side_effect_error(policy: dict, facts: dict) -> Optional[str]:
-    """Side effects need: transactional ledger enabled in policy, and signed ledger and schema
-    attestations that verify against the attestation public key, are bound to this run_id and
-    policy_version, and are fresh. A signed schema attestation must report a match."""
+def _side_effect_error(policy: dict, facts: dict, trust: TrustConfig) -> Optional[str]:
+    """Ledger switch, then signed ledger and schema attestations verified against the trusted key."""
     if not policy["ledger"]["transactional"]:
         return "no transactional ledger enabled in policy (ledger.transactional is false)"
-    key = facts.get("attestation_public_key")
+    try:
+        key = load_trusted_public_key(trust)
+    except TrustedKeyUnavailable as exc:
+        return f"{exc} (fail closed)"
     run_id = facts.get("run_id")
     now = facts.get("now")
-    if key is None or not run_id:
-        return "no attestation public key or run_id supplied (fail closed)"
+    if not run_id:
+        return "no run_id supplied (fail closed)"
     version = policy["policy_version"]
     ok, reason, body = verify_attestation(key, facts.get("ledger_attestation"), "ledger",
                                           run_id, version, now)
@@ -106,7 +127,21 @@ def side_effect_error(policy: dict, facts: dict) -> Optional[str]:
     return None
 
 
-def consent_error(consent, target_key: str, today: Optional[str], policy: dict) -> Optional[str]:
+def _claim_error(policy: dict, facts: dict, trust: TrustConfig) -> Optional[str]:
+    """The exact text to emit must breach no active held claim. A hold is released only by a verified release record."""
+    if "claim_text" not in facts:
+        return "no claim_text supplied; held claims cannot be checked (fail closed)"
+    try:
+        release_key = load_trusted_public_key(trust)
+    except TrustedKeyUnavailable:
+        release_key = None  # no trusted key: every hold stays active
+    violations = claims.check_output(facts["claim_text"], policy, release_key)
+    if violations:
+        return "held claim in output: " + "; ".join(violations)
+    return None
+
+
+def _consent_error(consent, target_key: str, today: Optional[str], policy: dict) -> Optional[str]:
     """Return why consent does not allow this application, or None if it does."""
     apps = policy["applications"]
     if apps["consent_source"] != "verified_store":
@@ -128,11 +163,23 @@ def consent_error(consent, target_key: str, today: Optional[str], policy: dict) 
     return None
 
 
-def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] = None) -> Decision:
-    """usage: today's counts {"invitations", "pending_invitations", "messages", "applications"}.
-    facts: {"ledger_attestation", "schema_check", "now", "today", "consent", "required_answers_verified",
-            "jd_coverage_pct", "interview_score"}.
+def decide(ctx: ActionContext, usage: dict, facts: Optional[dict] = None) -> Decision:
+    """Production gate. Policy comes from the protected source; trust is built from that policy.
+
+    usage: today's counts {"invitations", "pending_invitations", "messages", "applications"}.
+    facts: {"run_id", "now", "ledger_attestation", "schema_attestation", "claim_text", "today",
+            "consent", "required_answers_verified", "jd_coverage_pct", "interview_score"}.
+    Any key in facts that names a policy, path, key, pin or ownership setting is ignored.
     """
+    try:
+        policy = load_protected_policy()
+    except PolicyUnavailable as exc:
+        return Decision(False, f"protected policy unavailable: {exc} (fail closed)")
+    return _decide(ctx, policy, usage, facts, shipped_trust(policy))
+
+
+def _decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict], trust: TrustConfig) -> Decision:
+    """Private. Only decide() calls this in production. The test module passes a TrustConfig for its own key."""
     facts = facts or {}
     version = policy["policy_version"]
 
@@ -142,7 +189,10 @@ def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] 
         return Decision(False, f"{ctx.action_type} is not in the allowed list (fail closed)")
 
     if ctx.action_type in policy["side_effect_actions"]:
-        err = side_effect_error(policy, facts)
+        try:
+            err = _side_effect_error(policy, facts, trust) or _claim_error(policy, facts, trust)
+        except Exception as exc:  # any failure in trust, parsing or verification denies
+            return Decision(False, f"side-effect verification failed ({type(exc).__name__}) (fail closed)")
         if err:
             return Decision(False, err)
 
@@ -173,7 +223,7 @@ def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] 
 
     if ctx.action_type == "apply":
         if policy["applications"]["direct_apply_requires_owner_consent"]:
-            err = consent_error(facts.get("consent"), ctx.target_key, facts.get("today"), policy)
+            err = _consent_error(facts.get("consent"), ctx.target_key, facts.get("today"), policy)
             if err:
                 return Decision(False, err)
         if facts.get("required_answers_verified") is not True:
@@ -182,7 +232,7 @@ def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] 
         minimum = policy["applications"]["min_jd_must_have_coverage_pct"]
         if coverage is None or coverage < minimum:
             return Decision(False, f"JD must-have coverage {coverage} below {minimum}%")
-        band = score_band(facts.get("interview_score"), policy)
+        band = _score_band(facts.get("interview_score"), policy)
         if band is None or not band["direct_apply"]:
             action = band["action"] if band else "no band"
             return Decision(False, f"interview score band '{action}' does not allow direct apply")
@@ -193,7 +243,15 @@ def decide(ctx: ActionContext, policy: dict, usage: dict, facts: Optional[dict] 
     return Decision(True, f"allowed under policy {version}")
 
 
-def decide_mark_applied(portal_confirmed: bool, policy: dict) -> Decision:
+def decide_mark_applied(portal_confirmed: bool) -> Decision:
+    try:
+        policy = load_protected_policy()
+    except PolicyUnavailable as exc:
+        return Decision(False, f"protected policy unavailable: {exc} (fail closed)")
+    return _decide_mark_applied(portal_confirmed, policy)
+
+
+def _decide_mark_applied(portal_confirmed: bool, policy: dict) -> Decision:
     if policy["applications"]["applied_requires_portal_confirmation"] and not portal_confirmed:
         return Decision(False, "no portal confirmation; log as pending, not Applied")
     return Decision(True, "portal confirmation present")
