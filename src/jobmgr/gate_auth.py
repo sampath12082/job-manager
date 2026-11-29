@@ -14,8 +14,8 @@ Canonical string (joined with newlines):
 Order of checks: agent known, timestamp fresh, signature valid, then the nonce is consumed. A request that
 fails the signature check does not use up a nonce.
 
-Limits (see README): the caller still supplies `usage` and `facts`. Caps are only as strong as the usage
-numbers, so the gate must read usage from its own ledger before it can enforce caps against a hostile agent.
+The caller's `usage` field is ignored. Usage counts come from the gate's own UsageLedger, read and updated
+in the same transaction as the decision. `facts` are supplied by the caller and are checked by the gate.
 """
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from typing import Any, Mapping, Optional
 from . import policy_gate
 from .contracts import ActionContext
 from .policy_source import _location_problem
+from .usage_ledger import UsageLedger
 
 AGENT_KEYS_PATH = Path("/etc/jobmgr/agent_keys.json")
 FRESHNESS_SECONDS = 300
@@ -143,7 +144,8 @@ _CTX_FIELDS = ("run_id", "task_id", "action_id", "action_type", "target_key")
 
 
 def handle_decide(method: str, path: str, headers: Mapping[str, str], body: bytes,
-                  keys: Mapping[str, bytes], nonces: NonceStore, now: Optional[int] = None) -> tuple[int, dict[str, Any]]:
+                  keys: Mapping[str, bytes], nonces: NonceStore, ledger: UsageLedger,
+                  now: Optional[int] = None) -> tuple[int, dict[str, Any]]:
     """Authenticate, then ask the gate. Returns (HTTP status, JSON-able body). Every failure denies."""
     try:
         agent = authenticate(method, path, headers, body, keys, nonces, now)
@@ -153,8 +155,8 @@ def handle_decide(method: str, path: str, headers: Mapping[str, str], body: byte
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return 400, {"allowed": False, "reason": "body is not valid JSON"}
-    if not isinstance(payload, dict) or not isinstance(payload.get("ctx"), dict) or not isinstance(payload.get("usage"), dict):
-        return 400, {"allowed": False, "reason": "body needs ctx and usage objects"}
+    if not isinstance(payload, dict) or not isinstance(payload.get("ctx"), dict):
+        return 400, {"allowed": False, "reason": "body needs a ctx object"}
     facts = payload.get("facts", {})
     if not isinstance(facts, dict):
         return 400, {"allowed": False, "reason": "facts must be an object"}
@@ -162,8 +164,10 @@ def handle_decide(method: str, path: str, headers: Mapping[str, str], body: byte
         ctx = ActionContext(**{k: payload["ctx"][k] for k in _CTX_FIELDS})
     except (KeyError, TypeError, ValueError) as exc:
         return 400, {"allowed": False, "reason": f"bad action context: {exc}"}
+    now_s = int(time.time()) if now is None else now
     try:
-        decision = policy_gate.decide(ctx, payload["usage"], facts)
+        # payload["usage"], if present, is ignored: counts come from the gate's own ledger only
+        decision = ledger.decide_and_reserve(ctx, now_s, lambda usage: policy_gate.decide(ctx, usage, facts))
     except Exception as exc:  # any internal failure is a denial, never an allow
         return 500, {"allowed": False, "reason": f"gate error ({type(exc).__name__}), fail closed"}
     return 200, {"allowed": bool(decision.allowed), "reason": decision.reason, "agent": agent}
