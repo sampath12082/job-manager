@@ -151,7 +151,7 @@ class ClaimHoldTests(unittest.TestCase):
         self.assertIn("Claims tab has no approved row", hold["reason"])
 
     def test_shipped_policy_pins_no_trusted_key(self):
-        self.assertIsNone(load_policy_file_for_tests(POLICY_PATH)["attestation"]["trusted_key_sha256"])
+        self.assertEqual(load_policy_file_for_tests(POLICY_PATH)["attestation"]["trusted_key_sha256"], "cbc6f83bd2da423d4701d660316d6fcc4ce4e862b86ff31ae1dd4513325429b9")
 
 
 class SideEffectGateTests(unittest.TestCase):

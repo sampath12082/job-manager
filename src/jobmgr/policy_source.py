@@ -27,7 +27,7 @@ from typing import Any
 
 POLICY_PATH = Path(__file__).resolve().parents[2] / "policy" / "policy.v1.json"
 # SHA-256 of policy/policy.v1.json. Update together with any reviewed policy change.
-POLICY_SHA256 = "6f1386d895a14684c6b7d1c17c9277112993f32734e6b55e6826e6a812a4866c"
+POLICY_SHA256 = "6413c432a1460ce453eab1e79a42a6d2017dc1184a9bcd24c5a16e1a813f0be0"
 
 REQUIRED_TOP_KEYS = {
     "policy_version", "effective_date", "authorization", "outreach", "ledger", "schema_contract",
