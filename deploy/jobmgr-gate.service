@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 WorkingDirectory=/opt/jobmgr/app
 Environment=PYTHONPATH=/opt/jobmgr/app/src
-ExecStart=/usr/bin/python3 -m jobmgr.gate_server --host 127.0.0.1 --port 8443 --cert /etc/letsencrypt/live/gate.chaitrasmicrogreens.com/fullchain.pem --key /etc/letsencrypt/live/gate.chaitrasmicrogreens.com/privkey.pem
+ExecStart=/usr/bin/python3 -m jobmgr.gate_server --host 0.0.0.0 --port 8443 --cert /etc/letsencrypt/live/gate.chaitrasmicrogreens.com/fullchain.pem --key /etc/letsencrypt/live/gate.chaitrasmicrogreens.com/privkey.pem
 Restart=on-failure
 RestartSec=10
 
